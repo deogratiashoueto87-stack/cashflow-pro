@@ -29,6 +29,7 @@ main{max-width:760px;margin:0 auto;padding:18px}
 .kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px}.kpi span{font-size:.8rem;color:var(--muted)}.kpi b{display:block;font-size:1.2rem;color:var(--navy)}
 .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;max-width:480px}
 .tw{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.88rem}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}.grid{display:grid;gap:8px}.wide{max-width:none}.empty{color:var(--muted);text-align:center;padding:24px 8px;border:1.5px dashed var(--line);border-radius:12px;margin-top:14px}.tabs{overflow-x:auto}.tabs button{white-space:nowrap}
+.per{display:flex;gap:6px;overflow-x:auto;margin:10px 0}.per button{border:1px solid var(--line);background:#fff;border-radius:20px;padding:7px 12px;cursor:pointer;font:inherit;white-space:nowrap;color:var(--muted)}.per .on{background:var(--navy);color:#fff;border-color:var(--navy)}.kpi small{display:block;font-size:.75rem;margin-top:2px}.sec{margin:20px 0 6px;font-size:1rem}.hb{margin:8px 0}.hl{display:flex;justify-content:space-between;gap:8px;font-size:.85rem}.ht{height:8px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:3px}.ht div{height:100%;background:var(--green)}
 </style>
 </head>
 <body>
@@ -98,14 +99,77 @@ const dmy = d => d.split("-").reverse().join("/");
 const PAY = { especes: "Espèces", mtn_momo: "MTN MoMo", moov_money: "Moov Money", carte: "Carte bancaire", autre: "Autre" };
 const CAT = { marchandises: "Achat de marchandises", loyer: "Loyer", transport: "Transport", salaires: "Salaires", energie: "Électricité / eau", autre: "Autres" };
 
+const iso = d => d.toLocaleDateString("en-CA");
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const mstart = () => today().slice(0, 8) + "01";
+let per = "month";
+function days(a, b) { const out = []; let d = new Date(a + "T00:00:00"); const e = new Date(b + "T00:00:00"); while (d <= e) { out.push(iso(d)); d = addDays(d, 1); } return out; }
+function range(p) {
+  const n = new Date(), y = n.getFullYear(), m = n.getMonth(), d0 = new Date(y, m, n.getDate());
+  let a, b, pa, pb;
+  if (p === "day") { a = b = d0; pa = pb = addDays(d0, -1); }
+  else if (p === "week") { a = addDays(d0, -((d0.getDay() + 6) % 7)); b = addDays(a, 6); pa = addDays(a, -7); pb = addDays(a, -1); }
+  else if (p === "month") { a = new Date(y, m, 1); b = new Date(y, m + 1, 0); pa = new Date(y, m - 1, 1); pb = new Date(y, m, 0); }
+  else { a = new Date(y, m - 1, 1); b = new Date(y, m, 0); pa = new Date(y, m - 2, 1); pb = new Date(y, m - 1, 0); }
+  return [iso(a), iso(b), iso(pa), iso(pb)];
+}
+const grp = (l, k) => l.reduce((o, x) => (o[x[k]] = (o[x[k]] || 0) + Number(x.amount), o), {});
+const dl = (c, p, good) => {
+  const d = c - p; if (!c && !p) return "";
+  const pct = p ? (d > 0 ? "+" : "") + Math.round(d / Math.abs(p) * 100) + " %" : "nouveau";
+  return `<small style="color:${d === 0 ? "var(--muted)" : (d > 0) === !!good ? "var(--green)" : "#B42318"}">${d > 0 ? "▲" : d < 0 ? "▼" : "="} ${pct} vs période précédente</small>`;
+};
+
+async function fetchAll(tbl, cols, dc, from) {
+  let all = [], i = 0;
+  for (;;) {
+    const { data, error } = await sb.from(tbl).select(cols).gte(dc, from).order(dc, { ascending: false }).order("created_at", { ascending: false }).range(i, i + 999);
+    if (error) return { error };
+    all = all.concat(data);
+    if (data.length < 1000) return { data: all };
+    i += 1000;
+  }
+}
 async function loadData() {
-  const from = today().slice(0, 8) + "01";
+  const n = new Date(), from = iso(new Date(n.getFullYear(), n.getMonth() - 2, 1));
   const [s, x] = await Promise.all([
-    sb.from("sales").select("id,sold_on,description,amount,payment_method").gte("sold_on", from).order("sold_on", { ascending: false }).order("created_at", { ascending: false }),
-    sb.from("expenses").select("id,spent_on,description,amount,category").gte("spent_on", from).order("spent_on", { ascending: false }).order("created_at", { ascending: false })
+    fetchAll("sales", "id,sold_on,description,amount,payment_method", "sold_on", from),
+    fetchAll("expenses", "id,spent_on,description,amount,category", "spent_on", from)
   ]);
-  sales = s.data || []; exps = x.data || [];
-  dataErr = s.error || x.error || null;
+  sales = s.data || []; exps = x.data || []; dataErr = s.error || x.error || null;
+}
+
+function chart(ds) {
+  const r = grp(sales, "sold_on"), d = grp(exps, "spent_on");
+  const mx = Math.max(1, ...ds.map(x => Math.max(r[x] || 0, d[x] || 0)));
+  const W = 320, H = 130, n = ds.length, gw = W / n, bw = Math.max(1, gw * .36);
+  const bars = ds.map((x, i) => { const hr = (r[x] || 0) / mx * H, hd = (d[x] || 0) / mx * H, x0 = i * gw + gw * .1;
+    return `<rect x="${x0}" y="${H - hr}" width="${bw}" height="${hr}" fill="#12A150"/><rect x="${x0 + bw}" y="${H - hd}" width="${bw}" height="${hd}" fill="#0B2545"/>`; }).join("");
+  return `<svg viewBox="0 0 ${W} ${H + 18}" width="100%" role="img" aria-label="Évolution des recettes et des dépenses">${bars}<text x="0" y="${H + 14}" font-size="9" fill="#5C6B82">${dmy(ds[0])}</text><text x="${W}" y="${H + 14}" font-size="9" text-anchor="end" fill="#5C6B82">${dmy(ds[n - 1])}</text></svg>
+  <p class="s"><span style="color:#12A150">■</span> Recettes &nbsp;<span style="color:#0B2545">■</span> Dépenses · maximum ${fmt(mx)}</p>`;
+}
+function hbars(map, items, empty) {
+  const rows = Object.entries(items).map(([k, v]) => [map[k] || k, v]).sort((a, b) => b[1] - a[1]);
+  const tot = rows.reduce((t, r) => t + r[1], 0);
+  if (!tot) return `<div class="empty">${empty}</div>`;
+  return rows.map(([l, v]) => `<div class="hb"><div class="hl"><span>${esc(l)}</span><span>${fmt(v)} · ${Math.round(v / tot * 100)} %</span></div><div class="ht"><div style="width:${v / rows[0][1] * 100}%"></div></div></div>`).join("");
+}
+function dashView(err) {
+  const [a, b, pa, pb] = range(per), f = (l, k, lo, hi) => l.filter(x => x[k] >= lo && x[k] <= hi);
+  const S = f(sales, "sold_on", a, b), E = f(exps, "spent_on", a, b);
+  const rec = sum(S), dep = sum(E), res = rec - dep, prec = sum(f(sales, "sold_on", pa, pb)), pdep = sum(f(exps, "spent_on", pa, pb));
+  const PER = { day: "Aujourd’hui", week: "Cette semaine", month: "Ce mois", prev: "Mois précédent" };
+  const ds = per === "day" ? days(iso(addDays(new Date(), -6)), today()) : days(a, b);
+  return `<h2>${esc(company.name)}</h2>${err}
+  <div class="per">${Object.entries(PER).map(([k, l]) => `<button data-per="${k}" class="${per === k ? "on" : ""}">${l}</button>`).join("")}</div>
+  <p class="s">Du ${dmy(a)} au ${dmy(b)}</p>
+  <div class="kpis"><div class="kpi"><span>Recettes</span><b>${fmt(rec)}</b>${dl(rec, prec, 1)}</div><div class="kpi"><span>Nombre de ventes</span><b>${S.length}</b></div>
+  <div class="kpi"><span>Dépenses</span><b>${fmt(dep)}</b>${dl(dep, pdep, 0)}</div>
+  <div class="kpi"><span>Résultat estimé</span><b style="color:${res < 0 ? "#B42318" : "var(--green)"}">${fmt(res)}</b>${dl(res, prec - pdep, 1)}</div></div>
+  <h3 class="sec">Évolution${per === "day" ? " (7 derniers jours)" : ""}</h3>${chart(ds)}
+  <h3 class="sec">Dépenses par catégorie</h3>${hbars(CAT, grp(E, "category"), "Aucune dépense sur cette période.")}
+  <h3 class="sec">Moyens de paiement (recettes)</h3>${hbars(PAY, grp(S, "payment_method"), "Aucune vente sur cette période.")}
+  <p class="s" style="margin-top:14px">Prochainement : stocks, clients et crédits, factures, rapports.</p>`;
 }
 
 function opForm(id, kinds, kindLabel) {
@@ -126,13 +190,9 @@ function appView() {
   const t = today(), rec = sum(sales), dep = sum(exps), jour = sales.filter(x => x.sold_on === t);
   const err = dataErr ? `<div class="msg err">Impossible de charger les opérations : ${esc(dataErr.message)}</div>` : "";
   let body;
-  if (tab === "dash") body = `<h2>Bonjour 👋</h2><p class="s">Voici l’état de ${esc(company.name)} pour le mois en cours.</p>${err}
-    <div class="kpis"><div class="kpi"><span>Chiffre d’affaires du jour</span><b>${fmt(sum(jour))}</b></div><div class="kpi"><span>Ventes aujourd’hui</span><b>${jour.length}</b></div>
-    <div class="kpi"><span>Recettes du mois</span><b>${fmt(rec)}</b></div><div class="kpi"><span>Dépenses du mois</span><b>${fmt(dep)}</b></div>
-    <div class="kpi"><span>Résultat estimé du mois</span><b style="color:${rec - dep < 0 ? "#B42318" : "var(--green)"}">${fmt(rec - dep)}</b></div></div>
-    <p class="s">Prochainement : stocks, clients et crédits, factures, rapports.</p>`;
-  else if (tab === "sales") body = `<h2>Recettes</h2>${err}${opForm("saleForm", PAY, "Moyen de paiement")}${opList(sales, "sales", "sold_on", "payment_method", PAY, "Paiement")}`;
-  else if (tab === "exp") body = `<h2>Dépenses</h2>${err}${opForm("expForm", CAT, "Catégorie")}${opList(exps, "expenses", "spent_on", "category", CAT, "Catégorie")}`;
+  if (tab === "dash") body = dashView(err);
+  else if (tab === "sales") body = `<h2>Recettes</h2>${err}${opForm("saleForm", PAY, "Moyen de paiement")}${opList(sales.filter(x => x.sold_on >= mstart()), "sales", "sold_on", "payment_method", PAY, "Paiement")}`;
+  else if (tab === "exp") body = `<h2>Dépenses</h2>${err}${opForm("expForm", CAT, "Catégorie")}${opList(exps.filter(x => x.spent_on >= mstart()), "expenses", "spent_on", "category", CAT, "Catégorie")}`;
   else body = `<div class="card"><h2>Informations de l’entreprise</h2>
     <form id="setForm"><label>Nom</label><input name="name" required minlength="2" maxlength="100" value="${esc(company.name)}">
     <label>Secteur</label><select name="sector">${SECTORS.map(s => `<option ${s === company.sector ? "selected" : ""}>${s}</option>`).join("")}</select>
@@ -171,6 +231,7 @@ document.addEventListener("click", async e => {
   const t = e.target;
   if (t.dataset.go) { mode = t.dataset.go; authView(); }
   if (t.dataset.tab) { tab = t.dataset.tab; appView(); }
+  if (t.dataset.per) { per = t.dataset.per; appView(); }
   if (t.dataset.out) { await sb.auth.signOut(); mode = "login"; }
   if (t.dataset.del) {
     const [tbl, id] = t.dataset.del.split(":");
