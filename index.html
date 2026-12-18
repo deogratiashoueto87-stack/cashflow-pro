@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>CASHFLOW PRO</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--navy:#0B2545;--green:#12A150;--bg:#F6F8FB;--line:#E1E7EF;--muted:#5C6B82}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:#14213D;line-height:1.5}
+.center{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px}
+.box{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px;width:100%;max-width:400px}
+.logo{font-weight:800;font-size:1.3rem;color:var(--navy);margin-bottom:4px}.logo b{color:var(--green)}
+h2{margin:12px 0 4px;font-size:1.15rem}p.s{color:var(--muted);margin:0 0 14px;font-size:.9rem}
+label{display:block;font-size:.85rem;font-weight:600;margin:10px 0 4px}
+input,select{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;font:inherit;background:#fff}
+button.b{width:100%;margin-top:16px;padding:13px;border:0;border-radius:10px;background:var(--green);color:#fff;font-weight:700;font-size:1rem;cursor:pointer}
+button.b:disabled{opacity:.6}
+button.l{background:none;border:0;color:var(--navy);text-decoration:underline;cursor:pointer;font:inherit;padding:6px 0}
+.msg{margin-top:12px;padding:10px;border-radius:10px;font-size:.9rem}.err{background:#FDECEC;color:#9B1C1C}.ok{background:#E6F6EC;color:#0B6B35}
+.links{display:flex;justify-content:space-between;flex-wrap:wrap;margin-top:10px}
+header{background:var(--navy);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+header .logo{color:#fff;margin:0;font-size:1.1rem}header .logo b{color:#5BE39B}
+header button{background:rgba(255,255,255,.15);color:#fff;border:0;border-radius:8px;padding:8px 12px;cursor:pointer;font:inherit}
+.tabs{display:flex;gap:6px;padding:10px 16px;background:#fff;border-bottom:1px solid var(--line)}
+.tabs button{border:0;background:none;padding:8px 12px;border-radius:8px;cursor:pointer;font:inherit;color:var(--muted)}.tabs .on{background:var(--bg);color:var(--navy);font-weight:700}
+main{max-width:760px;margin:0 auto;padding:18px}
+.kpis{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:14px 0}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px}.kpi span{font-size:.8rem;color:var(--muted)}.kpi b{display:block;font-size:1.2rem;color:var(--navy)}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;max-width:480px}
+</style>
+</head>
+<body>
+<div id="app"><div class="center">Chargement…</div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// ====== CONFIGURATION (valeurs publiques, protégées par les règles RLS) ======
+const SUPABASE_URL = "https://sijcojirsyqomnbnhcux.supabase.co";
+const SUPABASE_KEY = "sb_publishable_FZMbllq7dEFGi4MunWUErw_v52M6qUb";
+// ==============================================================================
+
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const $app = document.getElementById("app");
+let mode = "login", user = null, company = null, tab = "dash", lastUid = null;
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const SECTORS = ["Boutique","Restaurant","Salon de coiffure","Commerce de gros","Services","Autre"];
+
+function tr(e) {
+  const m = (e && e.message) || "";
+  if (/Invalid login/i.test(m)) return "E-mail ou mot de passe incorrect.";
+  if (/already registered/i.test(m)) return "Un compte existe déjà avec cet e-mail.";
+  if (/Password should be/i.test(m)) return "Le mot de passe doit contenir au moins 8 caractères.";
+  if (/rate limit/i.test(m)) return "Trop de tentatives. Réessayez dans quelques minutes.";
+  if (/Email not confirmed/i.test(m)) return "Confirmez d’abord votre e-mail (vérifiez votre boîte de réception).";
+  return "Une erreur est survenue : " + m;
+}
+function show(text, ok) {
+  const el = document.getElementById("msg");
+  if (el) { el.className = "msg " + (ok ? "ok" : "err"); el.textContent = text; }
+}
+
+function authView() {
+  const t = { login: "Connexion", signup: "Créer un compte", forgot: "Mot de passe oublié", recovery: "Nouveau mot de passe" }[mode];
+  const sub = { login: "Heureux de vous revoir.", signup: "7 jours d’essai gratuit, sans engagement.", forgot: "Nous vous envoyons un lien par e-mail.", recovery: "Choisissez un nouveau mot de passe." }[mode];
+  const showEmail = mode !== "recovery", showPass = mode !== "forgot";
+  $app.innerHTML = `<div class="center"><div class="box">
+  <div class="logo">CASHFLOW <b>PRO</b></div><h2>${t}</h2><p class="s">${sub}</p>
+  <form id="authForm">
+  ${mode === "signup" ? `<label>Nom complet</label><input name="name" required minlength="2" maxlength="80" autocomplete="name">` : ""}
+  ${showEmail ? `<label>Adresse e-mail</label><input name="email" type="email" required autocomplete="email">` : ""}
+  ${showPass ? `<label>${mode === "recovery" ? "Nouveau mot de passe" : "Mot de passe"} (8 caractères minimum)</label><input name="pass" type="password" required minlength="8" autocomplete="${mode === "login" ? "current-password" : "new-password"}">` : ""}
+  <button class="b">${mode === "login" ? "Se connecter" : mode === "signup" ? "Créer mon compte" : mode === "forgot" ? "Envoyer le lien" : "Enregistrer"}</button>
+  </form><div id="msg"></div>
+  <div class="links">
+  ${mode === "login" ? `<button class="l" data-go="signup">Créer un compte</button><button class="l" data-go="forgot">Mot de passe oublié ?</button>` : mode !== "recovery" ? `<button class="l" data-go="login">Retour à la connexion</button>` : ""}
+  </div></div></div>`;
+}
+
+function companyView() {
+  $app.innerHTML = `<div class="center"><div class="box">
+  <div class="logo">CASHFLOW <b>PRO</b></div><h2>Créez votre entreprise</h2><p class="s">Ces informations pourront être modifiées plus tard.</p>
+  <form id="coForm">
+  <label>Nom de l’entreprise</label><input name="name" required minlength="2" maxlength="100">
+  <label>Secteur d’activité</label><select name="sector">${SECTORS.map(s => `<option>${s}</option>`).join("")}</select>
+  <label>Téléphone (facultatif)</label><input name="phone" type="tel" maxlength="30">
+  <button class="b">Créer mon entreprise</button></form><div id="msg"></div>
+  <div class="links"><button class="l" data-out="1">Se déconnecter</button></div></div></div>`;
+}
+
+function appView() {
+  const body = tab === "dash" ? `
+    <h2>Bonjour 👋</h2><p class="s">Voici l’état de ${esc(company.name)}. Vos chiffres apparaîtront ici dès que vous enregistrerez vos recettes et dépenses (prochaine phase).</p>
+    <div class="kpis"><div class="kpi"><span>Chiffre d’affaires du jour</span><b>0 FCFA</b></div><div class="kpi"><span>Dépenses</span><b>0 FCFA</b></div><div class="kpi"><span>Résultat estimé</span><b>0 FCFA</b></div></div>
+    <p class="s">Prochainement : recettes, dépenses, stocks, clients, factures et rapports.</p>`
+  : `<div class="card"><h2>Informations de l’entreprise</h2>
+    <form id="setForm"><label>Nom</label><input name="name" required minlength="2" maxlength="100" value="${esc(company.name)}">
+    <label>Secteur</label><select name="sector">${SECTORS.map(s => `<option ${s === company.sector ? "selected" : ""}>${s}</option>`).join("")}</select>
+    <label>Téléphone</label><input name="phone" type="tel" maxlength="30" value="${esc(company.phone)}">
+    <button class="b">Enregistrer</button></form><div id="msg"></div>
+    <p class="s" style="margin-top:14px">Compte : ${esc(user.email)}</p></div>`;
+  $app.innerHTML = `<header><div class="logo">CASHFLOW <b>PRO</b></div><button data-out="1">Déconnexion</button></header>
+  <div class="tabs"><button data-tab="dash" class="${tab === "dash" ? "on" : ""}">Tableau de bord</button><button data-tab="set" class="${tab === "set" ? "on" : ""}">Paramètres</button></div>
+  <main>${body}</main>`;
+}
+
+async function boot() {
+  if (mode === "recovery") return authView();
+  if (!user) { company = null; if (mode === "recovery") mode = "login"; return authView(); }
+  const { data, error } = await sb.from("companies").select("id,name,sector,phone").order("created_at").limit(1);
+  if (error) { $app.innerHTML = `<div class="center"><div class="box"><div class="msg err">Impossible de charger vos données : ${esc(error.message)}</div><div class="links"><button class="l" data-out="1">Se déconnecter</button></div></div></div>`; return; }
+  company = data && data[0] || null;
+  company ? appView() : companyView();
+}
+
+sb.auth.onAuthStateChange((ev, session) => {
+  setTimeout(() => {
+    if (ev === "PASSWORD_RECOVERY") { mode = "recovery"; user = session.user; return boot(); }
+    const uid = session ? session.user.id : null;
+    if (ev === "TOKEN_REFRESHED") return;
+    if (uid && uid === lastUid && company && ev !== "USER_UPDATED") return;
+    lastUid = uid; user = session ? session.user : null;
+    if (!user) mode = mode === "recovery" ? "login" : mode;
+    boot();
+  }, 0);
+});
+
+document.addEventListener("click", async e => {
+  const t = e.target;
+  if (t.dataset.go) { mode = t.dataset.go; authView(); }
+  if (t.dataset.tab) { tab = t.dataset.tab; appView(); }
+  if (t.dataset.out) { await sb.auth.signOut(); mode = "login"; }
+});
+
+document.addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = new FormData(e.target), btn = e.target.querySelector("button.b");
+  btn.disabled = true;
+  try {
+    if (e.target.id === "authForm") {
+      const email = (f.get("email") || "").trim(), pass = f.get("pass");
+      if (mode === "login") {
+        const { error } = await sb.auth.signInWithPassword({ email, password: pass });
+        if (error) throw error;
+      } else if (mode === "signup") {
+        const { data, error } = await sb.auth.signUp({ email, password: pass, options: { data: { full_name: f.get("name").trim() } } });
+        if (error) throw error;
+        if (!data.session) { show("Compte créé. Ouvrez l’e-mail que nous venons de vous envoyer pour confirmer votre adresse, puis connectez-vous.", true); }
+      } else if (mode === "forgot") {
+        const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+        if (error) throw error;
+        show("Si cette adresse existe, un lien de réinitialisation vient d’être envoyé.", true);
+      } else if (mode === "recovery") {
+        const { error } = await sb.auth.updateUser({ password: pass });
+        if (error) throw error;
+        mode = "login"; lastUid = null; boot();
+      }
+    } else if (e.target.id === "coForm") {
+      const { error } = await sb.rpc("create_company", { p_name: f.get("name").trim(), p_sector: f.get("sector"), p_phone: (f.get("phone") || "").trim() || null });
+      if (error) throw error;
+      boot();
+    } else if (e.target.id === "setForm") {
+      const { error } = await sb.from("companies").update({ name: f.get("name").trim(), sector: f.get("sector"), phone: (f.get("phone") || "").trim() || null }).eq("id", company.id);
+      if (error) throw error;
+      const { data } = await sb.from("companies").select("id,name,sector,phone").eq("id", company.id).single();
+      company = data; appView(); show("Informations enregistrées.", true);
+    }
+  } catch (err) { show(tr(err), false); }
+  btn.disabled = false;
+});
+
+sb.auth.getSession().then(({ data }) => { if (!data.session && mode !== "recovery") authView(); });
+</script>
+</body>
+</html>
