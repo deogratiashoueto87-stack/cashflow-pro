@@ -28,6 +28,7 @@ main{max-width:760px;margin:0 auto;padding:18px}
 .kpis{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:14px 0}
 .kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px}.kpi span{font-size:.8rem;color:var(--muted)}.kpi b{display:block;font-size:1.2rem;color:var(--navy)}
 .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;max-width:480px}
+.tw{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.88rem}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}.grid{display:grid;gap:8px}.wide{max-width:none}.empty{color:var(--muted);text-align:center;padding:24px 8px;border:1.5px dashed var(--line);border-radius:12px;margin-top:14px}.tabs{overflow-x:auto}.tabs button{white-space:nowrap}
 </style>
 </head>
 <body>
@@ -89,19 +90,58 @@ function companyView() {
   <div class="links"><button class="l" data-out="1">Se déconnecter</button></div></div></div>`;
 }
 
+let sales = [], exps = [], dataErr = null;
+const today = () => new Date().toLocaleDateString("en-CA");
+const fmt = n => new Intl.NumberFormat("fr-FR").format(n).replace(/[\u202f\u00a0]/g, " ") + " FCFA";
+const sum = a => a.reduce((t, x) => t + Number(x.amount), 0);
+const dmy = d => d.split("-").reverse().join("/");
+const PAY = { especes: "Espèces", mtn_momo: "MTN MoMo", moov_money: "Moov Money", carte: "Carte bancaire", autre: "Autre" };
+const CAT = { marchandises: "Achat de marchandises", loyer: "Loyer", transport: "Transport", salaires: "Salaires", energie: "Électricité / eau", autre: "Autres" };
+
+async function loadData() {
+  const from = today().slice(0, 8) + "01";
+  const [s, x] = await Promise.all([
+    sb.from("sales").select("id,sold_on,description,amount,payment_method").gte("sold_on", from).order("sold_on", { ascending: false }).order("created_at", { ascending: false }),
+    sb.from("expenses").select("id,spent_on,description,amount,category").gte("spent_on", from).order("spent_on", { ascending: false }).order("created_at", { ascending: false })
+  ]);
+  sales = s.data || []; exps = x.data || [];
+  dataErr = s.error || x.error || null;
+}
+
+function opForm(id, kinds, kindLabel) {
+  return `<div class="card wide"><form id="${id}" class="grid">
+  <input name="desc" placeholder="Description" required maxlength="200">
+  <input name="amount" type="number" inputmode="numeric" min="1" step="1" placeholder="Montant (FCFA)" required>
+  <input name="date" type="date" required value="${today()}" min="${today().slice(0, 8)}01" max="${today()}">
+  <select name="kind" aria-label="${kindLabel}">${Object.entries(kinds).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select>
+  <button class="b">Enregistrer</button></form><div id="msg"></div></div>`;
+}
+function opList(list, tbl, dateKey, kindKey, kinds, head) {
+  if (!list.length) return `<div class="empty">Aucune opération ce mois-ci.</div>`;
+  return `<p class="s" style="margin-top:14px">Ce mois-ci : ${list.length} opération(s), total ${fmt(sum(list))}</p><div class="tw"><table><tr><th>Date</th><th>Description</th><th>${head}</th><th>Montant</th><th></th></tr>${list.map(r =>
+    `<tr><td>${dmy(r[dateKey])}</td><td>${esc(r.description)}</td><td>${esc(kinds[r[kindKey]] || r[kindKey])}</td><td>${fmt(r.amount)}</td><td><button class="l" data-del="${tbl}:${r.id}">Supprimer</button></td></tr>`).join("")}</table></div>`;
+}
+
 function appView() {
-  const body = tab === "dash" ? `
-    <h2>Bonjour 👋</h2><p class="s">Voici l’état de ${esc(company.name)}. Vos chiffres apparaîtront ici dès que vous enregistrerez vos recettes et dépenses (prochaine phase).</p>
-    <div class="kpis"><div class="kpi"><span>Chiffre d’affaires du jour</span><b>0 FCFA</b></div><div class="kpi"><span>Dépenses</span><b>0 FCFA</b></div><div class="kpi"><span>Résultat estimé</span><b>0 FCFA</b></div></div>
-    <p class="s">Prochainement : recettes, dépenses, stocks, clients, factures et rapports.</p>`
-  : `<div class="card"><h2>Informations de l’entreprise</h2>
+  const t = today(), rec = sum(sales), dep = sum(exps), jour = sales.filter(x => x.sold_on === t);
+  const err = dataErr ? `<div class="msg err">Impossible de charger les opérations : ${esc(dataErr.message)}</div>` : "";
+  let body;
+  if (tab === "dash") body = `<h2>Bonjour 👋</h2><p class="s">Voici l’état de ${esc(company.name)} pour le mois en cours.</p>${err}
+    <div class="kpis"><div class="kpi"><span>Chiffre d’affaires du jour</span><b>${fmt(sum(jour))}</b></div><div class="kpi"><span>Ventes aujourd’hui</span><b>${jour.length}</b></div>
+    <div class="kpi"><span>Recettes du mois</span><b>${fmt(rec)}</b></div><div class="kpi"><span>Dépenses du mois</span><b>${fmt(dep)}</b></div>
+    <div class="kpi"><span>Résultat estimé du mois</span><b style="color:${rec - dep < 0 ? "#B42318" : "var(--green)"}">${fmt(rec - dep)}</b></div></div>
+    <p class="s">Prochainement : stocks, clients et crédits, factures, rapports.</p>`;
+  else if (tab === "sales") body = `<h2>Recettes</h2>${err}${opForm("saleForm", PAY, "Moyen de paiement")}${opList(sales, "sales", "sold_on", "payment_method", PAY, "Paiement")}`;
+  else if (tab === "exp") body = `<h2>Dépenses</h2>${err}${opForm("expForm", CAT, "Catégorie")}${opList(exps, "expenses", "spent_on", "category", CAT, "Catégorie")}`;
+  else body = `<div class="card"><h2>Informations de l’entreprise</h2>
     <form id="setForm"><label>Nom</label><input name="name" required minlength="2" maxlength="100" value="${esc(company.name)}">
     <label>Secteur</label><select name="sector">${SECTORS.map(s => `<option ${s === company.sector ? "selected" : ""}>${s}</option>`).join("")}</select>
     <label>Téléphone</label><input name="phone" type="tel" maxlength="30" value="${esc(company.phone)}">
     <button class="b">Enregistrer</button></form><div id="msg"></div>
     <p class="s" style="margin-top:14px">Compte : ${esc(user.email)}</p></div>`;
+  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["set", "Paramètres"]];
   $app.innerHTML = `<header><div class="logo">CASHFLOW <b>PRO</b></div><button data-out="1">Déconnexion</button></header>
-  <div class="tabs"><button data-tab="dash" class="${tab === "dash" ? "on" : ""}">Tableau de bord</button><button data-tab="set" class="${tab === "set" ? "on" : ""}">Paramètres</button></div>
+  <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
   <main>${body}</main>`;
 }
 
@@ -111,6 +151,7 @@ async function boot() {
   const { data, error } = await sb.from("companies").select("id,name,sector,phone").order("created_at").limit(1);
   if (error) { $app.innerHTML = `<div class="center"><div class="box"><div class="msg err">Impossible de charger vos données : ${esc(error.message)}</div><div class="links"><button class="l" data-out="1">Se déconnecter</button></div></div></div>`; return; }
   company = data && data[0] || null;
+  if (company) await loadData();
   company ? appView() : companyView();
 }
 
@@ -131,6 +172,13 @@ document.addEventListener("click", async e => {
   if (t.dataset.go) { mode = t.dataset.go; authView(); }
   if (t.dataset.tab) { tab = t.dataset.tab; appView(); }
   if (t.dataset.out) { await sb.auth.signOut(); mode = "login"; }
+  if (t.dataset.del) {
+    const [tbl, id] = t.dataset.del.split(":");
+    if (!confirm("Supprimer cette opération ?")) return;
+    const { data, error } = await sb.from(tbl).delete().eq("id", id).select("id");
+    if (error || !data.length) { alert("Suppression impossible : seul le propriétaire de l’entreprise peut supprimer."); return; }
+    await loadData(); appView();
+  }
 });
 
 document.addEventListener("submit", async e => {
@@ -160,6 +208,15 @@ document.addEventListener("submit", async e => {
       const { error } = await sb.rpc("create_company", { p_name: f.get("name").trim(), p_sector: f.get("sector"), p_phone: (f.get("phone") || "").trim() || null });
       if (error) throw error;
       boot();
+    } else if (e.target.id === "saleForm" || e.target.id === "expForm") {
+      const isS = e.target.id === "saleForm", amt = Math.round(Number(f.get("amount")));
+      if (!(amt > 0)) throw new Error("Montant invalide");
+      const base = { company_id: company.id, description: f.get("desc").trim(), amount: amt };
+      const row = isS ? { ...base, sold_on: f.get("date"), payment_method: f.get("kind") } : { ...base, spent_on: f.get("date"), category: f.get("kind") };
+      const { error } = await sb.from(isS ? "sales" : "expenses").insert(row);
+      if (error) throw error;
+      await loadData(); appView(); show("Opération enregistrée.", true);
+      return;
     } else if (e.target.id === "setForm") {
       const { error } = await sb.from("companies").update({ name: f.get("name").trim(), sector: f.get("sector"), phone: (f.get("phone") || "").trim() || null }).eq("id", company.id);
       if (error) throw error;
