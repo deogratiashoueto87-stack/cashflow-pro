@@ -30,6 +30,7 @@ main{max-width:760px;margin:0 auto;padding:18px}
 .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;max-width:480px}
 .tw{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.88rem}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}.grid{display:grid;gap:8px}.wide{max-width:none}.empty{color:var(--muted);text-align:center;padding:24px 8px;border:1.5px dashed var(--line);border-radius:12px;margin-top:14px}.tabs{overflow-x:auto}.tabs button{white-space:nowrap}
 .per{display:flex;gap:6px;overflow-x:auto;margin:10px 0}.per button{border:1px solid var(--line);background:#fff;border-radius:20px;padding:7px 12px;cursor:pointer;font:inherit;white-space:nowrap;color:var(--muted)}.per .on{background:var(--navy);color:#fff;border-color:var(--navy)}.kpi small{display:block;font-size:.75rem;margin-top:2px}.sec{margin:20px 0 6px;font-size:1rem}.hb{margin:8px 0}.hl{display:flex;justify-content:space-between;gap:8px;font-size:.85rem}.ht{height:8px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:3px}.ht div{height:100%;background:var(--green)}
+.low{color:#B42318;font-weight:700}
 </style>
 </head>
 <body>
@@ -56,6 +57,8 @@ function tr(e) {
   if (/Password should be/i.test(m)) return "Le mot de passe doit contenir au moins 8 caractères.";
   if (/rate limit/i.test(m)) return "Trop de tentatives. Réessayez dans quelques minutes.";
   if (/Email not confirmed/i.test(m)) return "Confirmez d’abord votre e-mail (vérifiez votre boîte de réception).";
+  if (/Stock insuffisant/i.test(m)) return "Stock insuffisant pour cette sortie.";
+  if (/duplicate key/i.test(m)) return "Ce produit existe déjà.";
   return "Une erreur est survenue : " + m;
 }
 function show(text, ok) {
@@ -91,7 +94,7 @@ function companyView() {
   <div class="links"><button class="l" data-out="1">Se déconnecter</button></div></div></div>`;
 }
 
-let sales = [], exps = [], dataErr = null;
+let sales = [], exps = [], stock = [], moves = [], dataErr = null;
 const today = () => new Date().toLocaleDateString("en-CA");
 const fmt = n => new Intl.NumberFormat("fr-FR").format(n).replace(/[\u202f\u00a0]/g, " ") + " FCFA";
 const sum = a => a.reduce((t, x) => t + Number(x.amount), 0);
@@ -132,11 +135,14 @@ async function fetchAll(tbl, cols, dc, from) {
 }
 async function loadData() {
   const n = new Date(), from = iso(new Date(n.getFullYear(), n.getMonth() - 2, 1));
-  const [s, x] = await Promise.all([
+  const [s, x, st, mv] = await Promise.all([
     fetchAll("sales", "id,sold_on,description,amount,payment_method", "sold_on", from),
-    fetchAll("expenses", "id,spent_on,description,amount,category", "spent_on", from)
+    fetchAll("expenses", "id,spent_on,description,amount,category", "spent_on", from),
+    sb.from("product_stock").select("id,name,buy_price,sell_price,alert_qty,qty").order("name"),
+    sb.from("stock_movements").select("product_id,kind,quantity,note,created_at").order("created_at", { ascending: false }).limit(30)
   ]);
-  sales = s.data || []; exps = x.data || []; dataErr = s.error || x.error || null;
+  sales = s.data || []; exps = x.data || []; stock = st.data || []; moves = mv.data || [];
+  dataErr = s.error || x.error || st.error || mv.error || null;
 }
 
 function chart(ds) {
@@ -165,13 +171,42 @@ function dashView(err) {
   <p class="s">Du ${dmy(a)} au ${dmy(b)}</p>
   <div class="kpis"><div class="kpi"><span>Recettes</span><b>${fmt(rec)}</b>${dl(rec, prec, 1)}</div><div class="kpi"><span>Nombre de ventes</span><b>${S.length}</b></div>
   <div class="kpi"><span>Dépenses</span><b>${fmt(dep)}</b>${dl(dep, pdep, 0)}</div>
-  <div class="kpi"><span>Résultat estimé</span><b style="color:${res < 0 ? "#B42318" : "var(--green)"}">${fmt(res)}</b>${dl(res, prec - pdep, 1)}</div></div>
+  <div class="kpi"><span>Résultat estimé</span><b style="color:${res < 0 ? "#B42318" : "var(--green)"}">${fmt(res)}</b>${dl(res, prec - pdep, 1)}</div>${stockKpis()}</div>
   <h3 class="sec">Évolution${per === "day" ? " (7 derniers jours)" : ""}</h3>${chart(ds)}
   <h3 class="sec">Dépenses par catégorie</h3>${hbars(CAT, grp(E, "category"), "Aucune dépense sur cette période.")}
   <h3 class="sec">Moyens de paiement (recettes)</h3>${hbars(PAY, grp(S, "payment_method"), "Aucune vente sur cette période.")}
   <p class="s" style="margin-top:14px">Prochainement : stocks, clients et crédits, factures, rapports.</p>`;
 }
 
+const low = p => Number(p.alert_qty) > 0 && Number(p.qty) <= Number(p.alert_qty);
+function stockKpis() {
+  const val = stock.reduce((t, p) => t + Number(p.qty) * Number(p.buy_price), 0), n = stock.filter(low).length;
+  return `<div class="kpi"><span>Valeur du stock</span><b>${fmt(val)}</b></div><div class="kpi"><span>Produits en stock faible</span><b style="color:${n ? "#B42318" : "var(--navy)"}">${n}</b></div>`;
+}
+function stockView(err) {
+  const nm = id => (stock.find(p => p.id === id) || {}).name || "Produit supprimé";
+  const opts = stock.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+  const list = stock.length ? `<div class="tw"><table><tr><th>Produit</th><th>Stock</th><th>Achat</th><th>Vente</th><th>Valeur</th><th></th></tr>${stock.map(p =>
+    `<tr><td>${esc(p.name)}</td><td class="${low(p) ? "low" : ""}">${p.qty}${low(p) ? " ⚠" : ""}</td><td>${fmt(p.buy_price)}</td><td>${fmt(p.sell_price)}</td><td>${fmt(Number(p.qty) * Number(p.buy_price))}</td><td><button class="l" data-del="products:${p.id}">Supprimer</button></td></tr>`).join("")}</table></div>`
+    : `<div class="empty">Aucun produit. Ajoutez votre premier produit ci-dessus.</div>`;
+  const hist = moves.length ? `<h3 class="sec">Derniers mouvements</h3><div class="tw"><table><tr><th>Date</th><th>Produit</th><th>Type</th><th>Qté</th><th>Note</th></tr>${moves.map(m =>
+    `<tr><td>${new Date(m.created_at).toLocaleDateString("fr-FR")}</td><td>${esc(nm(m.product_id))}</td><td>${m.kind === "entree" ? "Entrée" : "Sortie"}</td><td>${Math.abs(m.quantity)}</td><td>${esc(m.note || "")}</td></tr>`).join("")}</table></div>` : "";
+  return `<h2>Stocks</h2>${err}<div id="msg"></div>
+  <div class="card wide"><h3 class="sec" style="margin-top:0">Nouveau produit</h3><form id="prodForm" class="grid">
+  <input name="name" placeholder="Nom du produit" aria-label="Nom du produit" required maxlength="100">
+  <input name="buy" type="number" inputmode="numeric" min="0" step="1" placeholder="Prix d’achat (FCFA)" aria-label="Prix d’achat" required>
+  <input name="sell" type="number" inputmode="numeric" min="0" step="1" placeholder="Prix de vente (FCFA)" aria-label="Prix de vente" required>
+  <input name="qty" type="number" inputmode="numeric" min="0" step="1" placeholder="Quantité initiale" aria-label="Quantité initiale">
+  <input name="alert" type="number" inputmode="numeric" min="0" step="1" placeholder="Seuil d’alerte (stock faible)" aria-label="Seuil d’alerte">
+  <button class="b">Ajouter le produit</button></form></div>
+  <div class="card wide" style="margin-top:12px"><h3 class="sec" style="margin-top:0">Entrée ou sortie de stock</h3>${stock.length ? `<form id="moveForm" class="grid">
+  <select name="product" aria-label="Produit">${opts}</select>
+  <select name="kind" aria-label="Type"><option value="entree">Entrée (réception)</option><option value="sortie">Sortie (vente, perte…)</option></select>
+  <input name="qty" type="number" inputmode="numeric" min="1" step="1" placeholder="Quantité" aria-label="Quantité" required>
+  <input name="note" placeholder="Note (facultatif)" aria-label="Note" maxlength="200">
+  <button class="b">Enregistrer</button></form>` : `<p class="s">Ajoutez d’abord un produit.</p>`}</div>
+  <h3 class="sec">Produits</h3>${list}${hist}`;
+}
 function opForm(id, kinds, kindLabel) {
   return `<div class="card wide"><form id="${id}" class="grid">
   <input name="desc" placeholder="Description" required maxlength="200">
@@ -191,6 +226,7 @@ function appView() {
   const err = dataErr ? `<div class="msg err">Impossible de charger les opérations : ${esc(dataErr.message)}</div>` : "";
   let body;
   if (tab === "dash") body = dashView(err);
+  else if (tab === "stock") body = stockView(err);
   else if (tab === "sales") body = `<h2>Recettes</h2>${err}${opForm("saleForm", PAY, "Moyen de paiement")}${opList(sales.filter(x => x.sold_on >= mstart()), "sales", "sold_on", "payment_method", PAY, "Paiement")}`;
   else if (tab === "exp") body = `<h2>Dépenses</h2>${err}${opForm("expForm", CAT, "Catégorie")}${opList(exps.filter(x => x.spent_on >= mstart()), "expenses", "spent_on", "category", CAT, "Catégorie")}`;
   else body = `<div class="card"><h2>Informations de l’entreprise</h2>
@@ -199,7 +235,7 @@ function appView() {
     <label>Téléphone</label><input name="phone" type="tel" maxlength="30" value="${esc(company.phone)}">
     <button class="b">Enregistrer</button></form><div id="msg"></div>
     <p class="s" style="margin-top:14px">Compte : ${esc(user.email)}</p></div>`;
-  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["set", "Paramètres"]];
+  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["stock", "Stocks"], ["set", "Paramètres"]];
   $app.innerHTML = `<header><div class="logo">CASHFLOW <b>PRO</b></div><button data-out="1">Déconnexion</button></header>
   <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
   <main>${body}</main>`;
@@ -235,7 +271,7 @@ document.addEventListener("click", async e => {
   if (t.dataset.out) { await sb.auth.signOut(); mode = "login"; }
   if (t.dataset.del) {
     const [tbl, id] = t.dataset.del.split(":");
-    if (!confirm("Supprimer cette opération ?")) return;
+    if (!confirm(tbl === "products" ? "Supprimer ce produit et tout son historique de stock ?" : "Supprimer cette opération ?")) return;
     const { data, error } = await sb.from(tbl).delete().eq("id", id).select("id");
     if (error || !data.length) { alert("Suppression impossible : seul le propriétaire de l’entreprise peut supprimer."); return; }
     await loadData(); appView();
@@ -277,6 +313,19 @@ document.addEventListener("submit", async e => {
       const { error } = await sb.from(isS ? "sales" : "expenses").insert(row);
       if (error) throw error;
       await loadData(); appView(); show("Opération enregistrée.", true);
+      return;
+    } else if (e.target.id === "prodForm") {
+      const n = k => Math.round(Number(f.get(k)) || 0);
+      const { error } = await sb.rpc("create_product", { p_company: company.id, p_name: f.get("name").trim(), p_buy: n("buy"), p_sell: n("sell"), p_alert: n("alert"), p_qty: n("qty") });
+      if (error) throw error;
+      await loadData(); appView(); show("Produit ajouté.", true);
+      return;
+    } else if (e.target.id === "moveForm") {
+      const q = Math.round(Number(f.get("qty"))), k = f.get("kind");
+      if (!(q > 0) || !f.get("product")) throw new Error("Quantité invalide");
+      const { error } = await sb.from("stock_movements").insert({ company_id: company.id, product_id: f.get("product"), kind: k, quantity: k === "sortie" ? -q : q, note: (f.get("note") || "").trim() || null });
+      if (error) throw error;
+      await loadData(); appView(); show("Mouvement enregistré.", true);
       return;
     } else if (e.target.id === "setForm") {
       const { error } = await sb.from("companies").update({ name: f.get("name").trim(), sector: f.get("sector"), phone: (f.get("phone") || "").trim() || null }).eq("id", company.id);
