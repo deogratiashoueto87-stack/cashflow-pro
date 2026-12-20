@@ -31,6 +31,8 @@ main{max-width:760px;margin:0 auto;padding:18px}
 .tw{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.88rem}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}.grid{display:grid;gap:8px}.wide{max-width:none}.empty{color:var(--muted);text-align:center;padding:24px 8px;border:1.5px dashed var(--line);border-radius:12px;margin-top:14px}.tabs{overflow-x:auto}.tabs button{white-space:nowrap}
 .per{display:flex;gap:6px;overflow-x:auto;margin:10px 0}.per button{border:1px solid var(--line);background:#fff;border-radius:20px;padding:7px 12px;cursor:pointer;font:inherit;white-space:nowrap;color:var(--muted)}.per .on{background:var(--navy);color:#fff;border-color:var(--navy)}.kpi small{display:block;font-size:.75rem;margin-top:2px}.sec{margin:20px 0 6px;font-size:1rem}.hb{margin:8px 0}.hl{display:flex;justify-content:space-between;gap:8px;font-size:.85rem}.ht{height:8px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:3px}.ht div{height:100%;background:var(--green)}
 .low{color:#B42318;font-weight:700}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+@media print{header,.tabs,.noprint{display:none!important}body{background:#fff}main{padding:0}.card{border:0}}
 </style>
 </head>
 <body>
@@ -57,7 +59,7 @@ function tr(e) {
   if (/Password should be/i.test(m)) return "Le mot de passe doit contenir au moins 8 caractères.";
   if (/rate limit/i.test(m)) return "Trop de tentatives. Réessayez dans quelques minutes.";
   if (/Email not confirmed/i.test(m)) return "Confirmez d’abord votre e-mail (vérifiez votre boîte de réception).";
-  if (/Remboursement supérieur|Suppression impossible|Client introuvable/i.test(m)) return m;
+  if (/Remboursement supérieur|Suppression impossible|Client introuvable|Ajoutez au moins une ligne|Quantité ou prix invalide|Accès refusé/i.test(m)) return m;
   if (/Stock insuffisant/i.test(m)) return "Stock insuffisant pour cette sortie.";
   if (/duplicate key/i.test(m)) return "Ce produit existe déjà.";
   return "Une erreur est survenue : " + m;
@@ -95,7 +97,7 @@ function companyView() {
   <div class="links"><button class="l" data-out="1">Se déconnecter</button></div></div></div>`;
 }
 
-let sales = [], exps = [], stock = [], moves = [], custs = [], entries = [], dataErr = null;
+let sales = [], exps = [], stock = [], moves = [], custs = [], entries = [], invoices = [], viewInv = null, dataErr = null;
 const today = () => new Date().toLocaleDateString("en-CA");
 const fmt = n => new Intl.NumberFormat("fr-FR").format(n).replace(/[\u202f\u00a0]/g, " ") + " FCFA";
 const sum = a => a.reduce((t, x) => t + Number(x.amount), 0);
@@ -136,16 +138,17 @@ async function fetchAll(tbl, cols, dc, from) {
 }
 async function loadData() {
   const n = new Date(), from = iso(new Date(n.getFullYear(), n.getMonth() - 2, 1));
-  const [s, x, st, mv, cu, en] = await Promise.all([
+  const [s, x, st, mv, cu, en, iv] = await Promise.all([
     fetchAll("sales", "id,sold_on,description,amount,payment_method", "sold_on", from),
     fetchAll("expenses", "id,spent_on,description,amount,category", "spent_on", from),
     sb.from("product_stock").select("id,name,buy_price,sell_price,alert_qty,qty").order("name"),
     sb.from("stock_movements").select("product_id,kind,quantity,note,created_at").order("created_at", { ascending: false }).limit(30),
     sb.from("customer_balance").select("id,name,phone,total_credit,total_paid").order("name"),
-    sb.from("credit_entries").select("id,customer_id,kind,amount,entry_date,description,payment_method").order("created_at", { ascending: false }).limit(30)
+    sb.from("credit_entries").select("id,customer_id,kind,amount,entry_date,description,payment_method").order("created_at", { ascending: false }).limit(30),
+    sb.from("invoices").select("id,number,issued_on,customer_name,customer_phone,total").order("created_at", { ascending: false }).limit(50)
   ]);
-  sales = s.data || []; exps = x.data || []; stock = st.data || []; moves = mv.data || []; custs = cu.data || []; entries = en.data || [];
-  dataErr = s.error || x.error || st.error || mv.error || cu.error || en.error || null;
+  sales = s.data || []; exps = x.data || []; stock = st.data || []; moves = mv.data || []; custs = cu.data || []; entries = en.data || []; invoices = iv.data || [];
+  dataErr = s.error || x.error || st.error || mv.error || cu.error || en.error || iv.error || null;
 }
 
 function chart(ds) {
@@ -240,6 +243,37 @@ function clientView(err) {
   <button class="b">Enregistrer</button></form>` : `<p class="s">Ajoutez d’abord un client.</p>`}</div>
   <h3 class="sec">Clients</h3>${list}${hist}`;
 }
+function waText() {
+  const { inv, items } = viewInv;
+  return `Facture ${inv.number} – ${company.name}\nDate : ${dmy(inv.issued_on)}\nClient : ${inv.customer_name}\n` +
+    items.map(i => `- ${i.description} : ${i.quantity} × ${fmt(i.unit_price)} = ${fmt(i.line_total)}`).join("\n") + `\nTotal : ${fmt(inv.total)}`;
+}
+function invoiceDoc() {
+  const { inv, items } = viewInv;
+  return `<div class="noprint"><button class="l" data-back="1">← Retour aux factures</button></div>
+  <div class="card wide"><h2>${esc(company.name)}</h2><p class="s">${esc(company.phone || "")}</p>
+  <h3>Facture ${esc(inv.number)}</h3><p>Date : ${dmy(inv.issued_on)}<br>Client : ${esc(inv.customer_name)}${inv.customer_phone ? " · " + esc(inv.customer_phone) : ""}</p>
+  <div class="tw"><table><tr><th>Description</th><th>Qté</th><th>Prix unitaire</th><th>Total</th></tr>${items.map(i =>
+    `<tr><td>${esc(i.description)}</td><td>${i.quantity}</td><td>${fmt(i.unit_price)}</td><td>${fmt(i.line_total)}</td></tr>`).join("")}</table></div>
+  <h3 style="text-align:right">Total : ${fmt(inv.total)}</h3></div>
+  <div class="noprint" style="display:grid;gap:8px;max-width:480px"><button class="b" data-wa="1">Partager sur WhatsApp</button><button class="b" style="background:var(--navy)" data-print="1">Imprimer / Enregistrer en PDF</button></div>`;
+}
+function invoicesView(err) {
+  const lines = [1, 2, 3, 4, 5].map(i => `<input name="d${i}" placeholder="Ligne ${i} : description" aria-label="Description ligne ${i}" maxlength="200" ${i === 1 ? "required" : ""}>
+  <div class="two"><input name="q${i}" type="number" inputmode="numeric" min="1" step="1" placeholder="Quantité" aria-label="Quantité ligne ${i}" ${i === 1 ? "required" : ""}><input name="p${i}" type="number" inputmode="numeric" min="0" step="1" placeholder="Prix unitaire (FCFA)" aria-label="Prix unitaire ligne ${i}" ${i === 1 ? "required" : ""}></div>`).join("");
+  const list = invoices.length ? `<div class="tw"><table><tr><th>N°</th><th>Date</th><th>Client</th><th>Total</th><th></th><th></th></tr>${invoices.map(v =>
+    `<tr><td>${esc(v.number)}</td><td>${dmy(v.issued_on)}</td><td>${esc(v.customer_name)}</td><td>${fmt(v.total)}</td><td><button class="l" data-inv="${v.id}">Ouvrir</button></td><td><button class="l" data-del="invoices:${v.id}">Supprimer</button></td></tr>`).join("")}</table></div>`
+    : `<div class="empty">Aucune facture. Créez votre première facture ci-dessus.</div>`;
+  return `<h2>Factures</h2>${err}<div id="msg"></div>
+  <div class="card wide"><h3 class="sec" style="margin-top:0">Nouvelle facture</h3><form id="invForm" class="grid">
+  <input name="cname" list="clist" placeholder="Nom du client" aria-label="Nom du client" required maxlength="100"><datalist id="clist">${custs.map(c => `<option value="${esc(c.name)}">`).join("")}</datalist>
+  <input name="cphone" type="tel" placeholder="Téléphone du client (facultatif)" aria-label="Téléphone du client" maxlength="30">
+  <input name="date" type="date" required value="${today()}" max="${today()}" aria-label="Date de la facture">
+  ${lines}
+  <p class="s" style="margin:0">Les lignes laissées vides sont ignorées. Le numéro et le total sont calculés automatiquement.</p>
+  <button class="b">Créer la facture</button></form></div>
+  <h3 class="sec">Factures émises</h3>${list}`;
+}
 function opForm(id, kinds, kindLabel) {
   return `<div class="card wide"><form id="${id}" class="grid">
   <input name="desc" placeholder="Description" required maxlength="200">
@@ -261,6 +295,7 @@ function appView() {
   if (tab === "dash") body = dashView(err);
   else if (tab === "stock") body = stockView(err);
   else if (tab === "cust") body = clientView(err);
+  else if (tab === "inv") body = viewInv ? invoiceDoc() : invoicesView(err);
   else if (tab === "sales") body = `<h2>Recettes</h2>${err}${opForm("saleForm", PAY, "Moyen de paiement")}${opList(sales.filter(x => x.sold_on >= mstart()), "sales", "sold_on", "payment_method", PAY, "Paiement")}`;
   else if (tab === "exp") body = `<h2>Dépenses</h2>${err}${opForm("expForm", CAT, "Catégorie")}${opList(exps.filter(x => x.spent_on >= mstart()), "expenses", "spent_on", "category", CAT, "Catégorie")}`;
   else body = `<div class="card"><h2>Informations de l’entreprise</h2>
@@ -269,7 +304,7 @@ function appView() {
     <label>Téléphone</label><input name="phone" type="tel" maxlength="30" value="${esc(company.phone)}">
     <button class="b">Enregistrer</button></form><div id="msg"></div>
     <p class="s" style="margin-top:14px">Compte : ${esc(user.email)}</p></div>`;
-  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["stock", "Stocks"], ["cust", "Clients"], ["set", "Paramètres"]];
+  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["stock", "Stocks"], ["cust", "Clients"], ["inv", "Factures"], ["set", "Paramètres"]];
   $app.innerHTML = `<header><div class="logo">CASHFLOW <b>PRO</b></div><button data-out="1">Déconnexion</button></header>
   <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
   <main>${body}</main>`;
@@ -300,12 +335,21 @@ sb.auth.onAuthStateChange((ev, session) => {
 document.addEventListener("click", async e => {
   const t = e.target;
   if (t.dataset.go) { mode = t.dataset.go; authView(); }
-  if (t.dataset.tab) { tab = t.dataset.tab; appView(); }
+  if (t.dataset.tab) { tab = t.dataset.tab; viewInv = null; appView(); }
+  if (t.dataset.inv) {
+    const id = t.dataset.inv;
+    const { data, error } = await sb.from("invoice_items").select("description,quantity,unit_price,line_total").eq("invoice_id", id).order("position");
+    if (error) { alert(tr(error)); return; }
+    viewInv = { inv: invoices.find(x => x.id === id), items: data }; appView(); window.scrollTo(0, 0);
+  }
+  if (t.dataset.back) { viewInv = null; appView(); }
+  if (t.dataset.print) window.print();
+  if (t.dataset.wa) window.open("https://wa.me/?text=" + encodeURIComponent(waText()), "_blank");
   if (t.dataset.per) { per = t.dataset.per; appView(); }
   if (t.dataset.out) { await sb.auth.signOut(); mode = "login"; }
   if (t.dataset.del) {
     const [tbl, id] = t.dataset.del.split(":");
-    if (!confirm({ products: "Supprimer ce produit et tout son historique de stock ?", customers: "Supprimer ce client et son historique de crédits ? (Les recettes de remboursement restent.)" }[tbl] || "Supprimer cette opération ?")) return;
+    if (!confirm({ products: "Supprimer ce produit et tout son historique de stock ?", customers: "Supprimer ce client et son historique de crédits ? (Les recettes de remboursement restent.)", invoices: "Supprimer cette facture ? Son numéro ne sera pas réutilisé." }[tbl] || "Supprimer cette opération ?")) return;
     const { data, error } = await sb.from(tbl).delete().eq("id", id).select("id");
     if (error || !data.length) { alert(error && /Suppression impossible/.test(error.message) ? error.message : "Suppression impossible : seul le propriétaire de l’entreprise peut supprimer."); return; }
     await loadData(); appView();
@@ -374,6 +418,19 @@ document.addEventListener("submit", async e => {
         : await sb.rpc("record_payment", { p_company: company.id, p_customer: f.get("customer"), p_amount: amt, p_method: f.get("method"), p_date: f.get("date"), p_note: note });
       if (error) throw error;
       await loadData(); appView(); show("Opération enregistrée.", true);
+      return;
+    } else if (e.target.id === "invForm") {
+      const items = [];
+      for (let i = 1; i <= 5; i++) {
+        const d = (f.get("d" + i) || "").trim(); if (!d) continue;
+        const q = Math.round(Number(f.get("q" + i))), pr = Math.round(Number(f.get("p" + i)));
+        if (!(q > 0) || f.get("p" + i) === "" || !(pr >= 0)) throw new Error("Quantité ou prix invalide à la ligne " + i);
+        items.push({ description: d, quantity: q, unit_price: pr });
+      }
+      if (!items.length) throw new Error("Ajoutez au moins une ligne");
+      const { error } = await sb.rpc("create_invoice", { p_company: company.id, p_customer: f.get("cname").trim(), p_phone: (f.get("cphone") || "").trim() || null, p_date: f.get("date"), p_items: items });
+      if (error) throw error;
+      await loadData(); appView(); show("Facture créée.", true);
       return;
     } else if (e.target.id === "setForm") {
       const { error } = await sb.from("companies").update({ name: f.get("name").trim(), sector: f.get("sector"), phone: (f.get("phone") || "").trim() || null }).eq("id", company.id);
