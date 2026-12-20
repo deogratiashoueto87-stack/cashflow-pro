@@ -274,6 +274,44 @@ function invoicesView(err) {
   <button class="b">Créer la facture</button></form></div>
   <h3 class="sec">Factures émises</h3>${list}`;
 }
+let rper = "month";
+const PERL = { day: "Aujourd’hui", week: "Cette semaine", month: "Ce mois", prev: "Mois précédent" };
+function reportData() {
+  const [a, b] = range(rper), f = (l, k) => l.filter(x => x[k] >= a && x[k] <= b);
+  const S = f(sales, "sold_on"), E = f(exps, "spent_on");
+  const rec = sum(S), dep = sum(E), achats = sum(E.filter(x => x.category === "marchandises"));
+  return { a, b, S, E, rec, dep, achats, marge: rec - achats, res: rec - dep };
+}
+function reportView(err) {
+  const r = reportData(), pay = grp(r.S, "payment_method"), cat = grp(r.E, "category");
+  const kv = (l, v, c) => `<tr><td>${l}</td><td style="text-align:right;font-weight:700;${c ? "color:" + c : ""}">${v}</td></tr>`;
+  const gt = (map, o, head) => Object.keys(o).length ? `<div class="tw"><table><tr><th>${head}</th><th>Montant</th></tr>${Object.entries(o).sort((x, y) => y[1] - x[1]).map(([k, v]) => `<tr><td>${esc(map[k] || k)}</td><td>${fmt(v)}</td></tr>`).join("")}</table></div>` : `<p class="s">Aucune opération.</p>`;
+  const dt = (l, dk, map, kk, head) => l.length ? `<div class="tw"><table><tr><th>Date</th><th>Description</th><th>${head}</th><th>Montant</th></tr>${l.map(x => `<tr><td>${dmy(x[dk])}</td><td>${esc(x.description)}</td><td>${esc(map[x[kk]] || x[kk])}</td><td>${fmt(x.amount)}</td></tr>`).join("")}</table></div>` : `<p class="s">Aucune opération.</p>`;
+  const stockVal = stock.reduce((t, p) => t + Number(p.qty) * Number(p.buy_price), 0), debts = custs.filter(c => owed(c) > 0).reduce((t, c) => t + owed(c), 0);
+  return `<h2>Rapports</h2>${err}
+  <div class="per noprint">${Object.entries(PERL).map(([k, l]) => `<button data-rper="${k}" class="${rper === k ? "on" : ""}">${l}</button>`).join("")}</div>
+  <div class="card wide"><h3 style="margin:0">Rapport financier</h3>
+  <p class="s">${esc(company.name)} · ${PERL[rper]} · du ${dmy(r.a)} au ${dmy(r.b)} · édité le ${dmy(today())}</p>
+  <div class="tw"><table>${kv("Total des recettes", fmt(r.rec))}${kv("Nombre de ventes", r.S.length)}${kv("Total des dépenses", fmt(r.dep))}${kv("Marge brute (recettes − achats de marchandises)", fmt(r.marge), r.marge < 0 ? "#B42318" : "")}${kv("Résultat estimé (recettes − toutes les dépenses)", fmt(r.res), r.res < 0 ? "#B42318" : "var(--green)")}</table></div>
+  <h3 class="sec">Recettes par moyen de paiement</h3>${gt(PAY, pay, "Moyen")}
+  <h3 class="sec">Dépenses par catégorie</h3>${gt(CAT, cat, "Catégorie")}
+  <h3 class="sec">Situation actuelle (à ce jour)</h3><div class="tw"><table>${kv("Valeur du stock", fmt(stockVal))}${kv("Dettes clients", fmt(debts))}</table></div>
+  <h3 class="sec">Détail des recettes (${r.S.length})</h3>${dt(r.S, "sold_on", PAY, "payment_method", "Paiement")}
+  <h3 class="sec">Détail des dépenses (${r.E.length})</h3>${dt(r.E, "spent_on", CAT, "category", "Catégorie")}</div>
+  <div class="noprint" style="display:grid;gap:8px;max-width:480px;margin-top:12px"><button class="b" style="background:var(--navy)" data-print="1">Exporter en PDF</button><button class="b" data-csv="1">Exporter pour Excel (.csv)</button>
+  <p class="s">Le PDF passe par l’impression de votre téléphone (« Enregistrer au format PDF »). Le fichier .csv s’ouvre dans Excel ou Google Sheets.</p></div>`;
+}
+function exportCsv() {
+  const r = reportData(), cell = v => typeof v === "number" ? String(v) : `"${(/^[=+\-@\t\r]/.test(String(v)) ? "'" : "") + String(v).replace(/"/g, '""')}"`;
+  const rows = [["Rapport financier", company.name], ["Période", `${PERL[rper]} (du ${dmy(r.a)} au ${dmy(r.b)})`], [],
+    ["Total recettes (FCFA)", r.rec], ["Total dépenses (FCFA)", r.dep], ["Marge brute : recettes - achats de marchandises (FCFA)", r.marge], ["Résultat estimé (FCFA)", r.res], [],
+    ["RECETTES"], ["Date", "Description", "Moyen de paiement", "Montant (FCFA)"], ...r.S.map(x => [dmy(x.sold_on), x.description, PAY[x.payment_method] || x.payment_method, Number(x.amount)]), [],
+    ["DÉPENSES"], ["Date", "Description", "Catégorie", "Montant (FCFA)"], ...r.E.map(x => [dmy(x.spent_on), x.description, CAT[x.category] || x.category, Number(x.amount)])];
+  const csv = rows.map(row => row.map(cell).join(";")).join("\r\n");
+  const url = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+  const el = document.createElement("a"); el.href = url; el.download = `rapport-${rper}-${today()}.csv`;
+  document.body.appendChild(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
 function opForm(id, kinds, kindLabel) {
   return `<div class="card wide"><form id="${id}" class="grid">
   <input name="desc" placeholder="Description" required maxlength="200">
@@ -296,6 +334,7 @@ function appView() {
   else if (tab === "stock") body = stockView(err);
   else if (tab === "cust") body = clientView(err);
   else if (tab === "inv") body = viewInv ? invoiceDoc() : invoicesView(err);
+  else if (tab === "rep") body = reportView(err);
   else if (tab === "sales") body = `<h2>Recettes</h2>${err}${opForm("saleForm", PAY, "Moyen de paiement")}${opList(sales.filter(x => x.sold_on >= mstart()), "sales", "sold_on", "payment_method", PAY, "Paiement")}`;
   else if (tab === "exp") body = `<h2>Dépenses</h2>${err}${opForm("expForm", CAT, "Catégorie")}${opList(exps.filter(x => x.spent_on >= mstart()), "expenses", "spent_on", "category", CAT, "Catégorie")}`;
   else body = `<div class="card"><h2>Informations de l’entreprise</h2>
@@ -304,7 +343,7 @@ function appView() {
     <label>Téléphone</label><input name="phone" type="tel" maxlength="30" value="${esc(company.phone)}">
     <button class="b">Enregistrer</button></form><div id="msg"></div>
     <p class="s" style="margin-top:14px">Compte : ${esc(user.email)}</p></div>`;
-  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["stock", "Stocks"], ["cust", "Clients"], ["inv", "Factures"], ["set", "Paramètres"]];
+  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["stock", "Stocks"], ["cust", "Clients"], ["inv", "Factures"], ["rep", "Rapports"], ["set", "Paramètres"]];
   $app.innerHTML = `<header><div class="logo">CASHFLOW <b>PRO</b></div><button data-out="1">Déconnexion</button></header>
   <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
   <main>${body}</main>`;
@@ -346,6 +385,8 @@ document.addEventListener("click", async e => {
   if (t.dataset.print) window.print();
   if (t.dataset.wa) window.open("https://wa.me/?text=" + encodeURIComponent(waText()), "_blank");
   if (t.dataset.per) { per = t.dataset.per; appView(); }
+  if (t.dataset.rper) { rper = t.dataset.rper; appView(); }
+  if (t.dataset.csv) exportCsv();
   if (t.dataset.out) { await sb.auth.signOut(); mode = "login"; }
   if (t.dataset.del) {
     const [tbl, id] = t.dataset.del.split(":");
