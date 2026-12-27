@@ -33,6 +33,7 @@ main{max-width:760px;margin:0 auto;padding:18px}
 .low{color:#B42318;font-weight:700}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 @media print{header,.tabs,.noprint{display:none!important}body{background:#fff}main{padding:0}.card{border:0}}
+.pl{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.pl .card{max-width:none}.cur{border:2px solid var(--green)}
 </style>
 </head>
 <body>
@@ -59,7 +60,7 @@ function tr(e) {
   if (/Password should be/i.test(m)) return "Le mot de passe doit contenir au moins 8 caractères.";
   if (/rate limit/i.test(m)) return "Trop de tentatives. Réessayez dans quelques minutes.";
   if (/Email not confirmed/i.test(m)) return "Confirmez d’abord votre e-mail (vérifiez votre boîte de réception).";
-  if (/Remboursement supérieur|Suppression impossible|Client introuvable|Ajoutez au moins une ligne|Quantité ou prix invalide|Accès refusé/i.test(m)) return m;
+  if (/Remboursement supérieur|Suppression impossible|Client introuvable|Ajoutez au moins une ligne|Quantité ou prix invalide|Accès refusé|Abonnement expiré/i.test(m)) return m;
   if (/Stock insuffisant/i.test(m)) return "Stock insuffisant pour cette sortie.";
   if (/duplicate key/i.test(m)) return "Ce produit existe déjà.";
   return "Une erreur est survenue : " + m;
@@ -97,7 +98,7 @@ function companyView() {
   <div class="links"><button class="l" data-out="1">Se déconnecter</button></div></div></div>`;
 }
 
-let sales = [], exps = [], stock = [], moves = [], custs = [], entries = [], invoices = [], viewInv = null, dataErr = null;
+let sales = [], exps = [], stock = [], moves = [], custs = [], entries = [], invoices = [], viewInv = null, sub = null, plans = [], subPays = [], dataErr = null;
 const today = () => new Date().toLocaleDateString("en-CA");
 const fmt = n => new Intl.NumberFormat("fr-FR").format(n).replace(/[\u202f\u00a0]/g, " ") + " FCFA";
 const sum = a => a.reduce((t, x) => t + Number(x.amount), 0);
@@ -138,17 +139,20 @@ async function fetchAll(tbl, cols, dc, from) {
 }
 async function loadData() {
   const n = new Date(), from = iso(new Date(n.getFullYear(), n.getMonth() - 2, 1));
-  const [s, x, st, mv, cu, en, iv] = await Promise.all([
+  const [s, x, st, mv, cu, en, iv, sr, pl, sp] = await Promise.all([
     fetchAll("sales", "id,sold_on,description,amount,payment_method", "sold_on", from),
     fetchAll("expenses", "id,spent_on,description,amount,category", "spent_on", from),
     sb.from("product_stock").select("id,name,buy_price,sell_price,alert_qty,qty").order("name"),
     sb.from("stock_movements").select("product_id,kind,quantity,note,created_at").order("created_at", { ascending: false }).limit(30),
     sb.from("customer_balance").select("id,name,phone,total_credit,total_paid").order("name"),
     sb.from("credit_entries").select("id,customer_id,kind,amount,entry_date,description,payment_method").order("created_at", { ascending: false }).limit(30),
-    sb.from("invoices").select("id,number,issued_on,customer_name,customer_phone,total").order("created_at", { ascending: false }).limit(50)
+    sb.from("invoices").select("id,number,issued_on,customer_name,customer_phone,total").order("created_at", { ascending: false }).limit(50),
+    sb.from("subscriptions").select("plan_code,is_trial,valid_until,suspended").eq("company_id", company.id).maybeSingle(),
+    sb.from("plans").select("code,name,price,level").order("level"),
+    sb.from("subscription_payments").select("id,plan_code,amount,status,created_at,paid_at").eq("company_id", company.id).order("created_at", { ascending: false }).limit(20)
   ]);
-  sales = s.data || []; exps = x.data || []; stock = st.data || []; moves = mv.data || []; custs = cu.data || []; entries = en.data || []; invoices = iv.data || [];
-  dataErr = s.error || x.error || st.error || mv.error || cu.error || en.error || iv.error || null;
+  sales = s.data || []; exps = x.data || []; stock = st.data || []; moves = mv.data || []; custs = cu.data || []; entries = en.data || []; invoices = iv.data || []; sub = sr.data || null; plans = pl.data || []; subPays = sp.data || [];
+  dataErr = s.error || x.error || st.error || mv.error || cu.error || en.error || iv.error || sr.error || pl.error || sp.error || null;
 }
 
 function chart(ds) {
@@ -312,6 +316,39 @@ function exportCsv() {
   const el = document.createElement("a"); el.href = url; el.download = `rapport-${rper}-${today()}.csv`;
   document.body.appendChild(el); el.click(); el.remove(); setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
+const LOCKS = { stock: 2, cust: 2, inv: 2, rep: 2 };
+const FEATS = { starter: ["Recettes", "Dépenses", "Tableau de bord simplifié"], business: ["Tout Starter", "Stocks", "Clients et crédits", "Factures", "Rapports financiers"], premium: ["Tout Business", "Rapports avancés", "Exportation complète", "Plusieurs utilisateurs", "Fonctions avancées"] };
+function subState() {
+  if (!sub) return { level: 0, status: "none", label: "Aucun abonnement", days: 0 };
+  const pl = plans.find(p => p.code === sub.plan_code) || { level: 1, name: sub.plan_code };
+  const days = Math.ceil((new Date(sub.valid_until) - Date.now()) / 864e5), label = sub.is_trial ? "Essai gratuit" : pl.name;
+  if (sub.suspended) return { level: 0, status: "suspended", label, days: 0 };
+  if (days <= 0) return { level: 0, status: "expired", label, days: 0 };
+  return { level: sub.is_trial ? 3 : pl.level, status: sub.is_trial ? "trial" : "active", label, days };
+}
+function banner() {
+  const s = subState(), go = ` <button class="l" data-tab="sub">Voir les formules</button>`;
+  if (s.status === "suspended") return `<div class="msg err">Compte suspendu : consultation seulement. Contactez le support.</div>`;
+  if (s.level === 0) return `<div class="msg err">Votre abonnement a expiré : vous pouvez consulter vos données, mais plus en ajouter.${go}</div>`;
+  if (s.days <= 3) return `<div class="msg err">${s.label} : il reste ${s.days} jour(s).${go}</div>`;
+  return "";
+}
+const lockView = n => `<div class="empty">🔒 ${n} : disponible avec la formule Business ou Premium.<br><button class="l" data-tab="sub">Voir les formules</button></div>`;
+function subView(err) {
+  const s = subState(), cur = sub && !sub.is_trial ? sub.plan_code : null, end = sub ? dmy(iso(new Date(sub.valid_until))) : "";
+  const stat = { trial: `Essai gratuit : ${s.days} jour(s) restant(s), jusqu’au ${end}`, active: `Actif jusqu’au ${end} (${s.days} jour(s))`, expired: `Expiré depuis le ${end}`, suspended: "Compte suspendu", none: "Aucun abonnement" }[s.status];
+  const ST = { approved: "Payé", pending: "En attente", failed: "Échoué" };
+  const pays = subPays.length ? `<div class="tw"><table><tr><th>Date</th><th>Formule</th><th>Montant</th><th>Statut</th></tr>${subPays.map(p =>
+    `<tr><td>${new Date(p.paid_at || p.created_at).toLocaleDateString("fr-FR")}</td><td>${esc((plans.find(x => x.code === p.plan_code) || {}).name || p.plan_code)}</td><td>${fmt(p.amount)}</td><td>${ST[p.status] || p.status}</td></tr>`).join("")}</table></div>` : `<div class="empty">Aucun paiement pour l’instant.</div>`;
+  return `<h2>Abonnement</h2>${err}
+  <div class="card wide"><p class="s" style="margin:0">Formule actuelle</p><h3 style="margin:4px 0">${esc(s.label)}</h3><p style="margin:0;font-weight:700;color:${s.level ? "var(--green)" : "#B42318"}">${stat}</p></div>
+  <h3 class="sec">Formules mensuelles</h3><div class="pl">${plans.map(p => `<div class="card ${cur === p.code ? "cur" : ""}"><h3 style="margin:0">${esc(p.name)}</h3>
+  <p style="font-size:1.4rem;font-weight:800;color:var(--navy);margin:6px 0">${fmt(p.price)} <small style="font-size:.8rem;color:var(--muted);font-weight:500">/mois</small></p>
+  ${(FEATS[p.code] || []).map(f => `<div class="s" style="margin:3px 0">✓ ${f}</div>`).join("")}
+  <button class="b" disabled>Paiement bientôt disponible</button></div>`).join("")}</div>
+  <p class="s">Le paiement par MTN Mobile Money, Moov Money ou carte sera activé à l’étape suivante. Sans abonnement valide, vous gardez l’accès à vos données en lecture, mais vous ne pouvez plus en ajouter.</p>
+  <h3 class="sec">Historique des paiements</h3>${pays}`;
+}
 function opForm(id, kinds, kindLabel) {
   return `<div class="card wide"><form id="${id}" class="grid">
   <input name="desc" placeholder="Description" required maxlength="200">
@@ -334,7 +371,8 @@ function appView() {
   else if (tab === "stock") body = stockView(err);
   else if (tab === "cust") body = clientView(err);
   else if (tab === "inv") body = viewInv ? invoiceDoc() : invoicesView(err);
-  else if (tab === "rep") body = reportView(err);
+  else if (tab === "rep") body = subState().level < 2 ? lockView("Rapports financiers") : reportView(err);
+  else if (tab === "sub") body = subView(err);
   else if (tab === "sales") body = `<h2>Recettes</h2>${err}${opForm("saleForm", PAY, "Moyen de paiement")}${opList(sales.filter(x => x.sold_on >= mstart()), "sales", "sold_on", "payment_method", PAY, "Paiement")}`;
   else if (tab === "exp") body = `<h2>Dépenses</h2>${err}${opForm("expForm", CAT, "Catégorie")}${opList(exps.filter(x => x.spent_on >= mstart()), "expenses", "spent_on", "category", CAT, "Catégorie")}`;
   else body = `<div class="card"><h2>Informations de l’entreprise</h2>
@@ -343,10 +381,10 @@ function appView() {
     <label>Téléphone</label><input name="phone" type="tel" maxlength="30" value="${esc(company.phone)}">
     <button class="b">Enregistrer</button></form><div id="msg"></div>
     <p class="s" style="margin-top:14px">Compte : ${esc(user.email)}</p></div>`;
-  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["stock", "Stocks"], ["cust", "Clients"], ["inv", "Factures"], ["rep", "Rapports"], ["set", "Paramètres"]];
+  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["stock", "Stocks"], ["cust", "Clients"], ["inv", "Factures"], ["rep", "Rapports"], ["sub", "Abonnement"], ["set", "Paramètres"]];
   $app.innerHTML = `<header><div class="logo">CASHFLOW <b>PRO</b></div><button data-out="1">Déconnexion</button></header>
-  <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
-  <main>${body}</main>`;
+  <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}${LOCKS[k] && subState().level < LOCKS[k] ? " 🔒" : ""}</button>`).join("")}</div>
+  <main>${banner()}${body}</main>`;
 }
 
 async function boot() {
