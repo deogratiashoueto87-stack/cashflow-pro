@@ -340,15 +340,28 @@ function subView(err) {
   const ST = { approved: "Payé", pending: "En attente", failed: "Échoué" };
   const pays = subPays.length ? `<div class="tw"><table><tr><th>Date</th><th>Formule</th><th>Montant</th><th>Statut</th></tr>${subPays.map(p =>
     `<tr><td>${new Date(p.paid_at || p.created_at).toLocaleDateString("fr-FR")}</td><td>${esc((plans.find(x => x.code === p.plan_code) || {}).name || p.plan_code)}</td><td>${fmt(p.amount)}</td><td>${ST[p.status] || p.status}</td></tr>`).join("")}</table></div>` : `<div class="empty">Aucun paiement pour l’instant.</div>`;
-  return `<h2>Abonnement</h2>${err}
+  return `<h2>Abonnement</h2>${err}<div id="msg"></div>
   <div class="card wide"><p class="s" style="margin:0">Formule actuelle</p><h3 style="margin:4px 0">${esc(s.label)}</h3><p style="margin:0;font-weight:700;color:${s.level ? "var(--green)" : "#B42318"}">${stat}</p></div>
-  <h3 class="sec">Formules mensuelles</h3><div class="pl">${plans.map(p => `<div class="card ${cur === p.code ? "cur" : ""}"><h3 style="margin:0">${esc(p.name)}</h3>
+  <h3 class="sec">Formules mensuelles</h3>
+  <div class="card wide" style="margin-bottom:10px"><label style="margin-top:0">Votre numéro de téléphone (Mobile Money)</label><input id="payphone" type="tel" inputmode="tel" placeholder="Ex. 0197000000" maxlength="20"></div>
+  <div class="pl">${plans.map(p => `<div class="card ${cur === p.code ? "cur" : ""}"><h3 style="margin:0">${esc(p.name)}</h3>
   <p style="font-size:1.4rem;font-weight:800;color:var(--navy);margin:6px 0">${fmt(p.price)} <small style="font-size:.8rem;color:var(--muted);font-weight:500">/mois</small></p>
   ${(FEATS[p.code] || []).map(f => `<div class="s" style="margin:3px 0">✓ ${f}</div>`).join("")}
-  <button class="b" disabled>Paiement bientôt disponible</button></div>`).join("")}</div>
-  <p class="s">Le paiement par MTN Mobile Money, Moov Money ou carte sera activé à l’étape suivante. Sans abonnement valide, vous gardez l’accès à vos données en lecture, mais vous ne pouvez plus en ajouter.</p>
+  <button class="b" data-pay="${p.code}">Payer ${esc(p.name)} (1 mois)</button></div>`).join("")}</div>
+  <p class="s">Vous serez redirigé vers la page sécurisée de FedaPay pour payer par MTN Mobile Money, Moov Money ou carte. Votre abonnement n’est activé qu’après confirmation du paiement par FedaPay. Sans abonnement valide, vous gardez l’accès à vos données en lecture, mais vous ne pouvez plus en ajouter.</p>
   <h3 class="sec">Historique des paiements</h3>${pays}`;
 }
+let retId = new URLSearchParams(location.search).get("id");
+async function callPayments(body) {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return { error: "Connexion requise" };
+  try {
+    const r = await fetch(SUPABASE_URL + "/functions/v1/smart-task", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + session.access_token, apikey: SUPABASE_KEY }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    return r.ok ? j : { error: j.error || "Erreur " + r.status };
+  } catch (e) { return { error: "Connexion impossible. Réessayez." }; }
+}
+const PAYMSG = { approved: "Paiement confirmé : votre abonnement est actif.", pending: "Paiement en attente de confirmation. Actualisez cette page dans un instant.", declined: "Paiement refusé.", canceled: "Paiement annulé." };
 function opForm(id, kinds, kindLabel) {
   return `<div class="card wide"><form id="${id}" class="grid">
   <input name="desc" placeholder="Description" required maxlength="200">
@@ -393,8 +406,16 @@ async function boot() {
   const { data, error } = await sb.from("companies").select("id,name,sector,phone").order("created_at").limit(1);
   if (error) { $app.innerHTML = `<div class="center"><div class="box"><div class="msg err">Impossible de charger vos données : ${esc(error.message)}</div><div class="links"><button class="l" data-out="1">Se déconnecter</button></div></div></div>`; return; }
   company = data && data[0] || null;
+  let flash = null;
+  if (company && retId) {
+    const id = retId; retId = null; history.replaceState({}, "", location.pathname);
+    const r = await callPayments({ action: "check", transaction_id: id });
+    flash = r.error ? [r.error, false] : [PAYMSG[r.status] || "Statut du paiement : " + r.status, r.status === "approved"];
+    tab = "sub";
+  }
   if (company) await loadData();
   company ? appView() : companyView();
+  if (flash) show(flash[0], flash[1]);
 }
 
 sb.auth.onAuthStateChange((ev, session) => {
@@ -425,6 +446,14 @@ document.addEventListener("click", async e => {
   if (t.dataset.per) { per = t.dataset.per; appView(); }
   if (t.dataset.rper) { rper = t.dataset.rper; appView(); }
   if (t.dataset.csv) exportCsv();
+  if (t.dataset.pay) {
+    const phone = (document.getElementById("payphone").value || "").replace(/\D/g, "");
+    if (phone.length < 8) { show("Entrez votre numéro de téléphone (8 chiffres ou plus).", false); return; }
+    t.disabled = true; show("Préparation du paiement…", true);
+    const r = await callPayments({ action: "create", company_id: company.id, plan_code: t.dataset.pay, phone });
+    if (r.url) { location.href = r.url; return; }
+    t.disabled = false; show(r.error || "Paiement impossible pour le moment.", false);
+  }
   if (t.dataset.out) { await sb.auth.signOut(); mode = "login"; }
   if (t.dataset.del) {
     const [tbl, id] = t.dataset.del.split(":");
