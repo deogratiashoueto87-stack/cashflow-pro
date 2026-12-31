@@ -34,6 +34,7 @@ main{max-width:760px;margin:0 auto;padding:18px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 @media print{header,.tabs,.noprint{display:none!important}body{background:#fff}main{padding:0}.card{border:0}}
 .pl{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.pl .card{max-width:none}.cur{border:2px solid var(--green)}
+textarea{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;font:inherit;min-height:110px;background:#fff;resize:vertical}
 </style>
 </head>
 <body>
@@ -60,7 +61,7 @@ function tr(e) {
   if (/Password should be/i.test(m)) return "Le mot de passe doit contenir au moins 8 caractères.";
   if (/rate limit/i.test(m)) return "Trop de tentatives. Réessayez dans quelques minutes.";
   if (/Email not confirmed/i.test(m)) return "Confirmez d’abord votre e-mail (vérifiez votre boîte de réception).";
-  if (/Remboursement supérieur|Suppression impossible|Client introuvable|Ajoutez au moins une ligne|Quantité ou prix invalide|Accès refusé|Abonnement expiré|Accès réservé|Prix invalide|Entreprise introuvable/i.test(m)) return m;
+  if (/Remboursement supérieur|Suppression impossible|Client introuvable|Ajoutez au moins une ligne|Quantité ou prix invalide|Accès refusé|Abonnement expiré|Accès réservé|Prix invalide|Entreprise introuvable|Compte suspendu|Trop de demandes ouvertes|Réponse vide|Demande introuvable/i.test(m)) return m;
   if (/Stock insuffisant/i.test(m)) return "Stock insuffisant pour cette sortie.";
   if (/duplicate key/i.test(m)) return "Ce produit existe déjà.";
   return "Une erreur est survenue : " + m;
@@ -98,7 +99,7 @@ function companyView() {
   <div class="links"><button class="l" data-out="1">Se déconnecter</button></div></div></div>`;
 }
 
-let sales = [], exps = [], stock = [], moves = [], custs = [], entries = [], invoices = [], viewInv = null, sub = null, plans = [], subPays = [], isAdmin = false, adm = null, asec = "over", dataErr = null;
+let sales = [], exps = [], stock = [], moves = [], custs = [], entries = [], invoices = [], viewInv = null, sub = null, plans = [], subPays = [], isAdmin = false, tickets = [], adm = null, asec = "over", dataErr = null;
 const today = () => new Date().toLocaleDateString("en-CA");
 const fmt = n => new Intl.NumberFormat("fr-FR").format(n).replace(/[\u202f\u00a0]/g, " ") + " FCFA";
 const sum = a => a.reduce((t, x) => t + Number(x.amount), 0);
@@ -139,7 +140,7 @@ async function fetchAll(tbl, cols, dc, from) {
 }
 async function loadData() {
   const n = new Date(), from = iso(new Date(n.getFullYear(), n.getMonth() - 2, 1));
-  const [s, x, st, mv, cu, en, iv, sr, pl, sp, ad] = await Promise.all([
+  const [s, x, st, mv, cu, en, iv, sr, pl, sp, ad, tk] = await Promise.all([
     fetchAll("sales", "id,sold_on,description,amount,payment_method", "sold_on", from),
     fetchAll("expenses", "id,spent_on,description,amount,category", "spent_on", from),
     sb.from("product_stock").select("id,name,buy_price,sell_price,alert_qty,qty").order("name"),
@@ -150,11 +151,12 @@ async function loadData() {
     sb.from("subscriptions").select("plan_code,is_trial,valid_until,suspended").eq("company_id", company.id).maybeSingle(),
     sb.from("plans").select("code,name,price,level").order("level"),
     sb.from("subscription_payments").select("id,plan_code,amount,status,created_at,paid_at").eq("company_id", company.id).order("created_at", { ascending: false }).limit(20),
-    sb.rpc("is_admin")
+    sb.rpc("is_admin"),
+    sb.from("support_requests").select("id,subject,message,status,reply,replied_at,created_at").eq("company_id", company.id).order("created_at", { ascending: false }).limit(30)
   ]);
-  isAdmin = ad.data === true;
+  isAdmin = ad.data === true; tickets = tk.data || [];
   sales = s.data || []; exps = x.data || []; stock = st.data || []; moves = mv.data || []; custs = cu.data || []; entries = en.data || []; invoices = iv.data || []; sub = sr.data || null; plans = pl.data || []; subPays = sp.data || [];
-  dataErr = s.error || x.error || st.error || mv.error || cu.error || en.error || iv.error || sr.error || pl.error || sp.error || null;
+  dataErr = s.error || x.error || st.error || mv.error || cu.error || en.error || iv.error || sr.error || pl.error || sp.error || tk.error || null;
 }
 
 function chart(ds) {
@@ -330,7 +332,7 @@ function subState() {
 }
 function banner() {
   const s = subState(), go = ` <button class="l" data-tab="sub">Voir les formules</button>`;
-  if (s.status === "suspended") return `<div class="msg err">Compte suspendu : consultation seulement. Contactez le support.</div>`;
+  if (s.status === "suspended") return `<div class="msg err">Compte suspendu : consultation seulement. <button class="l" data-tab="help">Contacter le support</button></div>`;
   if (s.level === 0) return `<div class="msg err">Votre abonnement a expiré : vous pouvez consulter vos données, mais plus en ajouter.${go}</div>`;
   if (s.days <= 3) return `<div class="msg err">${s.label} : il reste ${s.days} jour(s).${go}</div>`;
   return "";
@@ -365,12 +367,12 @@ async function callPayments(body) {
 }
 const PAYMSG = { approved: "Paiement confirmé : votre abonnement est actif.", pending: "Paiement en attente de confirmation. Actualisez cette page dans un instant.", declined: "Paiement refusé.", canceled: "Paiement annulé." };
 async function loadAdmin() {
-  const [o, c, u, l] = await Promise.all([sb.rpc("admin_overview"), sb.rpc("admin_companies"), sb.rpc("admin_users"), sb.rpc("admin_log")]);
-  const e = o.error || c.error || u.error || l.error;
-  adm = e ? { error: e.message } : { o: o.data, c: c.data, u: u.data, l: l.data };
+  const [o, c, u, l, q] = await Promise.all([sb.rpc("admin_overview"), sb.rpc("admin_companies"), sb.rpc("admin_users"), sb.rpc("admin_log"), sb.rpc("admin_support")]);
+  const e = o.error || c.error || u.error || l.error || q.error;
+  adm = e ? { error: e.message } : { o: o.data, c: c.data, u: u.data, l: l.data, s: q.data };
 }
 function adminView(err) {
-  const S = [["over", "Vue d’ensemble"], ["comp", "Entreprises"], ["users", "Utilisateurs"], ["plans", "Formules"], ["log", "Journal"]];
+  const S = [["over", "Vue d’ensemble"], ["comp", "Entreprises"], ["users", "Utilisateurs"], ["plans", "Formules"], ["support", "Assistance" + (adm && adm.s ? ` (${adm.s.filter(t => t.status === "open").length})` : "")], ["log", "Journal"]];
   const ft = d => d ? dmy(iso(new Date(d))) : "—";
   const stOf = c => c.suspended ? "Suspendu" : !c.valid_until ? "—" : new Date(c.valid_until) <= new Date() ? "Expiré" : c.is_trial ? "Essai" : "Actif";
   const tbl = (head, rows) => rows.length ? `<div class="tw"><table><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr>${rows.join("")}</table></div>` : `<div class="empty">Aucune donnée.</div>`;
@@ -387,6 +389,11 @@ function adminView(err) {
   } else if (asec === "users") {
     body = tbl(["E-mail", "Nom", "Entreprises", "Inscrit le", "Dernière connexion"], adm.u.map(u =>
       `<tr><td>${esc(u.email)}</td><td>${esc(u.full_name || "")}</td><td>${esc(u.companies || "")}</td><td>${ft(u.created_at)}</td><td>${ft(u.last_sign_in_at)}</td></tr>`));
+  } else if (asec === "support") {
+    body = adm.s.length ? adm.s.map(t => `<div class="card wide" style="margin-bottom:10px"><p class="s" style="margin:0">${esc(t.company_name)} · ${esc(t.user_email || "")} · ${new Date(t.created_at).toLocaleString("fr-FR")} · <b>${t.status === "open" ? "Ouverte" : "Fermée"}</b></p>
+    <h3 style="margin:6px 0">${esc(t.subject)}</h3><p style="white-space:pre-wrap;margin:0 0 8px">${esc(t.message)}</p>
+    <form id="replyForm" class="grid"><input type="hidden" name="id" value="${t.id}"><textarea name="reply" required maxlength="2000" placeholder="Votre réponse" aria-label="Votre réponse">${esc(t.reply || "")}</textarea>
+    <button class="b" data-close="0">Répondre</button><button class="b" style="background:var(--navy)" data-close="1">Répondre et fermer</button></form></div>`).join("") : `<div class="empty">Aucune demande d’assistance.</div>`;
   } else if (asec === "plans") {
     body = `<p class="s">Un nouveau prix ne concerne que les paiements à venir. Les abonnements déjà payés ne changent pas.</p>${plans.map(p =>
       `<div class="card wide" style="margin-bottom:10px"><form id="priceForm" class="grid"><input type="hidden" name="code" value="${p.code}"><b>${esc(p.name)}</b><input name="price" type="number" inputmode="numeric" min="1" step="1" required value="${p.price}" aria-label="Prix mensuel de ${esc(p.name)}"><button class="b">Enregistrer le prix</button></form></div>`).join("")}`;
@@ -396,6 +403,16 @@ function adminView(err) {
   }
   return `<h2>Administration</h2>${err}<div id="msg"></div>
   <div class="per">${S.map(([k, l]) => `<button data-asec="${k}" class="${asec === k ? "on" : ""}">${l}</button>`).join("")}</div>${body}`;
+}
+function helpView(err) {
+  const ST = t => t.status === "closed" ? "Fermée" : t.reply ? "Réponse reçue" : "Ouverte";
+  const list = tickets.length ? tickets.map(t => `<div class="card wide" style="margin-bottom:10px"><p class="s" style="margin:0">${new Date(t.created_at).toLocaleDateString("fr-FR")} · <b>${ST(t)}</b></p>
+    <h3 style="margin:6px 0">${esc(t.subject)}</h3><p style="white-space:pre-wrap;margin:0">${esc(t.message)}</p>${t.reply ? `<div class="msg ok" style="white-space:pre-wrap"><b>Réponse du support :</b> ${esc(t.reply)}</div>` : ""}</div>`).join("") : `<div class="empty">Aucune demande pour l’instant.</div>`;
+  return `<h2>Aide et assistance</h2>${err}<div id="msg"></div>
+  <div class="card wide"><form id="helpForm" class="grid"><input name="subject" placeholder="Sujet" aria-label="Sujet" required maxlength="120">
+  <textarea name="message" placeholder="Décrivez votre problème ou votre question" aria-label="Message" required maxlength="2000"></textarea>
+  <button class="b">Envoyer au support</button></form></div>
+  <h3 class="sec">Mes demandes</h3>${list}`;
 }
 function opForm(id, kinds, kindLabel) {
   return `<div class="card wide"><form id="${id}" class="grid">
@@ -421,6 +438,7 @@ function appView() {
   else if (tab === "inv") body = viewInv ? invoiceDoc() : invoicesView(err);
   else if (tab === "rep") body = subState().level < 2 ? lockView("Rapports financiers") : reportView(err);
   else if (tab === "sub") body = subView(err);
+  else if (tab === "help") body = helpView(err);
   else if (tab === "admin") body = isAdmin ? adminView(err) : "";
   else if (tab === "sales") body = `<h2>Recettes</h2>${err}${opForm("saleForm", PAY, "Moyen de paiement")}${opList(sales.filter(x => x.sold_on >= mstart()), "sales", "sold_on", "payment_method", PAY, "Paiement")}`;
   else if (tab === "exp") body = `<h2>Dépenses</h2>${err}${opForm("expForm", CAT, "Catégorie")}${opList(exps.filter(x => x.spent_on >= mstart()), "expenses", "spent_on", "category", CAT, "Catégorie")}`;
@@ -430,7 +448,7 @@ function appView() {
     <label>Téléphone</label><input name="phone" type="tel" maxlength="30" value="${esc(company.phone)}">
     <button class="b">Enregistrer</button></form><div id="msg"></div>
     <p class="s" style="margin-top:14px">Compte : ${esc(user.email)}</p></div>`;
-  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["stock", "Stocks"], ["cust", "Clients"], ["inv", "Factures"], ["rep", "Rapports"], ["sub", "Abonnement"], ["set", "Paramètres"], ...(isAdmin ? [["admin", "Admin"]] : [])];
+  const tabs = [["dash", "Tableau de bord"], ["sales", "Recettes"], ["exp", "Dépenses"], ["stock", "Stocks"], ["cust", "Clients"], ["inv", "Factures"], ["rep", "Rapports"], ["sub", "Abonnement"], ["help", "Aide"], ["set", "Paramètres"], ...(isAdmin ? [["admin", "Admin"]] : [])];
   $app.innerHTML = `<header><div class="logo">CASHFLOW <b>PRO</b></div><button data-out="1">Déconnexion</button></header>
   <div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}${LOCKS[k] && subState().level < LOCKS[k] ? " 🔒" : ""}</button>`).join("")}</div>
   <main>${banner()}${body}</main>`;
@@ -589,6 +607,16 @@ document.addEventListener("submit", async e => {
       const { error } = await sb.rpc("admin_set_price", { p_code: f.get("code"), p_price: Math.round(Number(f.get("price"))) });
       if (error) throw error;
       await loadAdmin(); await loadData(); appView(); show("Prix mis à jour.", true);
+      return;
+    } else if (e.target.id === "helpForm") {
+      const { error } = await sb.from("support_requests").insert({ company_id: company.id, subject: f.get("subject").trim(), message: f.get("message").trim() });
+      if (error) throw error;
+      await loadData(); appView(); show("Demande envoyée. La réponse apparaîtra ici.", true);
+      return;
+    } else if (e.target.id === "replyForm") {
+      const { error } = await sb.rpc("admin_reply_support", { p_id: f.get("id"), p_reply: f.get("reply").trim(), p_close: !!(e.submitter && e.submitter.dataset.close === "1") });
+      if (error) throw error;
+      await loadAdmin(); appView(); show("Réponse enregistrée.", true);
       return;
     } else if (e.target.id === "setForm") {
       const { error } = await sb.from("companies").update({ name: f.get("name").trim(), sector: f.get("sector"), phone: (f.get("phone") || "").trim() || null }).eq("id", company.id);
